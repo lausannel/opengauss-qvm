@@ -196,6 +196,7 @@ typedef struct knl_g_pid_context {
     ThreadId CsnminSyncPID;
     ThreadId BarrierCreatorPID;
     volatile ThreadId ReaperBackendPID;
+    volatile ThreadId MemCoordPID;
     ThreadId TxnSnapCapturerPID;
     volatile ThreadId RbCleanrPID;
     volatile ThreadId SnapshotPID;

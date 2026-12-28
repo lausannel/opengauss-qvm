@@ -45,6 +45,8 @@ typedef struct knl_instance_attr_memory {
     bool enable_memory_limit;
     int memorypool_size;
     int max_process_memory;
+    int qvm_swap_slice;
+    int qvm_swap_chunk_size;
     bool enable_memory_context_check_debug;
     int global_syscache_threshold;
 } knl_instance_attr_memory;

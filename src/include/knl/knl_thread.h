@@ -2762,6 +2762,7 @@ typedef struct knl_t_storage_context {
 
     bool isSwitchoverLockHolder;
     int num_held_lwlocks;
+    int critical_section_depth;
     struct LWLockHandle* held_lwlocks;
     int lock_addin_request;
     bool lock_addin_request_allowed;

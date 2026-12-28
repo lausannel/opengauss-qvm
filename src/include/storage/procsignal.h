@@ -14,6 +14,7 @@
 #ifndef PROCSIGNAL_H
 #define PROCSIGNAL_H
 
+#include "c.h"
 #include "storage/backendid.h"
 
 /*
@@ -55,6 +56,7 @@ typedef enum {
     PROCSIG_RECOVERY_CONFLICT_BUFFERPIN,
     PROCSIG_RECOVERY_CONFLICT_STARTUP_DEADLOCK,
     PROCSIG_EXECUTOR_FLAG,
+    PROCSIG_PAUSE_FLAG,
 
     /* close active session socket */
     PROCSIG_COMM_CLOSE_ACTIVE_SESSION_SOCKET,

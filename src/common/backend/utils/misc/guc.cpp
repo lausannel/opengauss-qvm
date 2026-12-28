@@ -235,6 +235,7 @@ THR_LOCAL int comm_ackchk_time;
 THR_LOCAL GucContext currentGucContext;
 
 const char* sync_guc_variable_namelist[] = {"work_mem",
+    "swap_cxt_min_size",
     "query_mem",
     "ustore_attr",
     "ssl_renegotiation_limit",

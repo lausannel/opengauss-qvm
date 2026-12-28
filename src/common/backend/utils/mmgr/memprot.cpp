@@ -24,6 +24,7 @@
  * -------------------------------------------------------------------------
  */
 
+#include <atomic>
 #include "postgres.h"
 #include "knl/knl_variable.h"
 #include "postmaster/postmaster.h"
@@ -74,13 +75,34 @@ volatile int32 dynmicTrackedMemChunks = 200;
 /* THREAD LOCAL variable for print memory alarm string periodically */
 THR_LOCAL TimestampTz last_print_timestamp = 0;
 
+namespace {
+struct QvmCriticalSectionGuard {
+    QvmCriticalSectionGuard() noexcept
+    {
+        t_thrd.storage_cxt.critical_section_depth++;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+    }
+    ~QvmCriticalSectionGuard() noexcept
+    {
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        t_thrd.storage_cxt.critical_section_depth--;
+        Assert(t_thrd.storage_cxt.critical_section_depth >= 0);
+    }
+};
+}  // namespace
+
 /*
  * This is the virtual function table for Memory Functions
  */
 MemoryProtectFuncDef GenericFunctions = {MemoryProtectFunctions::gs_memprot_malloc<MEM_THRD>,
     MemoryProtectFunctions::gs_memprot_free<MEM_THRD>,
     MemoryProtectFunctions::gs_memprot_realloc<MEM_THRD>,
-    MemoryProtectFunctions::gs_posix_memalign<MEM_THRD>};
+    MemoryProtectFunctions::gs_posix_memalign<MEM_THRD>,
+    MemoryProtectFunctions::gs_memprot_malloc_mmap<MEM_VIR>,
+    MemoryProtectFunctions::gs_memprot_free_mmap<MEM_VIR>,
+    MemoryProtectFunctions::gs_memprot_realloc_mmap<MEM_VIR>,
+    MemoryProtectFunctions::gs_memprot_reserve_mmap<MEM_VIR>,
+    MemoryProtectFunctions::gs_memprot_release_mmap<MEM_VIR>};
 
 MemoryProtectFuncDef SessionFunctions = {MemoryProtectFunctions::gs_memprot_malloc<MEM_SESS>,
     MemoryProtectFunctions::gs_memprot_free<MEM_SESS>,
@@ -505,7 +527,7 @@ void gs_memprot_failed(int64 sz, MemType type)
     t_thrd.utils_cxt.beyondChunk += 50;
 
     if (flag) {
-        if (type == MEM_THRD)
+        if (type == MEM_THRD || type == MEM_VIR)
             write_stderr(
                 "----debug_query_id=%lu, memory allocation failed due to reaching the database memory limitation."
                 " Current thread is consuming about %u MB, allocating %ld bytes.\n",
@@ -520,7 +542,7 @@ void gs_memprot_failed(int64 sz, MemType type)
                 (uint32)u_sess->stat_cxt.trackedMemChunks << (chunkSizeInBits - BITS_IN_MB),
                 sz);
     } else {
-        if (type == MEM_THRD)
+        if (type == MEM_THRD || type == MEM_VIR)
             write_stderr(
                 "----debug_query_id=%lu, FATAL: memory allocation failed due to reaching the OS memory limitation."
                 " Current thread is consuming about %u MB, allocating %ld bytes.\n",
@@ -656,7 +678,7 @@ bool memTracker_ReserveMem(int64 requestedBytes, bool needProtect)
         tc = (uint64)shareTrackedBytes >> chunkSizeInBits;
         tb = gs_atomic_add_64(&shareTrackedBytes, requestedBytes);
         gs_lock_test_and_set(&shareTrackedMemChunks, tc); /* reset the value */
-    } else if (type == MEM_THRD) {
+    } else if (type == MEM_THRD || type == MEM_VIR) {
         tc = t_thrd.utils_cxt.trackedMemChunks;
         t_thrd.utils_cxt.trackedBytes += requestedBytes;
         tb = t_thrd.utils_cxt.trackedBytes;
@@ -681,7 +703,7 @@ bool memTracker_ReserveMem(int64 requestedBytes, bool needProtect)
     if (status == false) {
         if (type == MEM_SHRD)
             gs_atomic_add_64(&shareTrackedBytes, -requestedBytes);
-        else if (type == MEM_THRD)
+        else if (type == MEM_THRD || type == MEM_VIR)
             t_thrd.utils_cxt.trackedBytes -= requestedBytes;
         else
             u_sess->stat_cxt.trackedBytes -= requestedBytes;
@@ -691,7 +713,7 @@ bool memTracker_ReserveMem(int64 requestedBytes, bool needProtect)
             if (shareTrackedMemChunks > peakChunksSharedContext)
                 peakChunksSharedContext = shareTrackedMemChunks;
         } else {
-            if (type == MEM_THRD)
+            if (type == MEM_THRD || type == MEM_VIR)
                 t_thrd.utils_cxt.trackedMemChunks = newszChunk;
             else
                 u_sess->stat_cxt.trackedMemChunks = newszChunk;
@@ -748,7 +770,7 @@ void memTracker_ReleaseMem(int64 toBeFreedRequested)
      */
     if (type == MEM_SHRD)
         tb = shareTrackedBytes;
-    else if (type == MEM_THRD)
+    else if (type == MEM_THRD || type == MEM_VIR)
         tb = t_thrd.utils_cxt.trackedBytes;
     else
         tb = u_sess->stat_cxt.trackedBytes;
@@ -762,7 +784,7 @@ void memTracker_ReleaseMem(int64 toBeFreedRequested)
         tc = (uint64)shareTrackedBytes >> chunkSizeInBits;
         tb = gs_atomic_add_64(&shareTrackedBytes, -toBeFreed);
         gs_lock_test_and_set(&shareTrackedMemChunks, tc); /* reset the value */
-    } else if (type == MEM_THRD) {
+    } else if (type == MEM_THRD || type == MEM_VIR) {
         tc = t_thrd.utils_cxt.trackedMemChunks;
         t_thrd.utils_cxt.trackedBytes -= toBeFreed;
         t_thrd.utils_cxt.basedBytesInQueryLifeCycle -= toBeFreed;
@@ -787,7 +809,7 @@ void memTracker_ReleaseMem(int64 toBeFreedRequested)
         if (type == MEM_SHRD)
             (void)pg_atomic_sub_fetch_u32((volatile uint32*)&shareTrackedMemChunks, reduction);
         else {
-            if (type == MEM_THRD)
+            if (type == MEM_THRD || type == MEM_VIR)
                 t_thrd.utils_cxt.trackedMemChunks = newszChunk;
             else
                 u_sess->stat_cxt.trackedMemChunks = newszChunk;
@@ -822,6 +844,7 @@ int getSessionMemoryUsageMB()
 template <MemType mem_type>
 void* MemoryProtectFunctions::gs_memprot_malloc(Size sz, bool needProtect)
 {
+    QvmCriticalSectionGuard qvm_guard;
     if (!t_thrd.utils_cxt.gs_mp_inited)
         return malloc(sz);
 
@@ -848,6 +871,7 @@ void* MemoryProtectFunctions::gs_memprot_malloc(Size sz, bool needProtect)
 template <MemType mem_type>
 void MemoryProtectFunctions::gs_memprot_free(void* ptr, Size sz)
 {
+    QvmCriticalSectionGuard qvm_guard;
     free(ptr);
     ptr = NULL;
 
@@ -859,6 +883,7 @@ void MemoryProtectFunctions::gs_memprot_free(void* ptr, Size sz)
 template <MemType mem_type>
 void* MemoryProtectFunctions::gs_memprot_realloc(void* ptr, Size sz, Size newsz, bool needProtect)
 {
+    QvmCriticalSectionGuard qvm_guard;
     Assert(GS_MP_INITED);  // Must be used when memory protect feature is available
 
     void* ret = NULL;
@@ -885,6 +910,7 @@ void* MemoryProtectFunctions::gs_memprot_realloc(void* ptr, Size sz, Size newsz,
 template <MemType mem_type>
 int MemoryProtectFunctions::gs_posix_memalign(void** memptr, Size alignment, Size sz, bool needProtect)
 {
+    QvmCriticalSectionGuard qvm_guard;
     if (!t_thrd.utils_cxt.gs_mp_inited)
         return posix_memalign(memptr, alignment, sz);
 
@@ -906,6 +932,201 @@ int MemoryProtectFunctions::gs_posix_memalign(void** memptr, Size alignment, Siz
     gs_memprot_failed<true>(sz, mem_type);
 
     return ENOMEM; /* insufficient memory */
+}
+
+// check if the node is on heavy memory status now?
+FORCE_INLINE bool gs_sysmemory_busy_new()
+{
+    if (!GS_MP_INITED)
+        return false;
+
+    int64 percent = (processMemInChunks * 100) / maxChunksPerProcess;
+
+    if (percent > HIGH_PROCMEM_MARK)
+        return true;
+
+    return false;
+}
+
+/* check if system will be busy if the new memory request is serviced*/
+FORCE_INLINE bool gs_sysmemory_will_busy(int64 requestedBytes)
+{
+    if (!GS_MP_INITED)
+        return false;  // don't care
+
+    int64 newsize = t_thrd.utils_cxt.trackedBytes + requestedBytes;
+
+    // How many chunks we need so far
+    int32 newszChunk = (uint64)newsize >> chunkSizeInBits;
+    int32 limitChunks = maxChunksPerProcess * HIGH_PROCMEM_MARK / 100;
+
+    if ((processMemInChunks + newszChunk - t_thrd.utils_cxt.trackedMemChunks) > limitChunks)
+        return true;
+
+    return false;
+}
+
+FORCE_INLINE unsigned int gs_max_dynamic_memory_info()
+{
+    return (unsigned int)(maxChunksPerProcess << (chunkSizeInBits - BITS_IN_MB));
+}
+
+FORCE_INLINE unsigned int gs_dynamic_used_memory_info()
+{
+    return (unsigned int)processMemInChunks << (chunkSizeInBits - BITS_IN_MB);
+}
+
+template <MemType mem_type>
+void *MemoryProtectFunctions::gs_memprot_malloc_mmap(void *memptr, Size &offset, Size sz, bool needProtect)
+{
+    QvmCriticalSectionGuard qvm_guard;
+    Assert(sz == TYPEALIGN(PAGESIZE, sz));
+
+    if (!t_thrd.utils_cxt.gs_mp_inited)
+        return malloc(sz);
+
+    bool status = memTracker_ReserveMem<mem_type>(sz, needProtect);
+
+    if (status == true) {
+        void *ret = (char *)memptr + offset;
+        offset += sz;
+        return ret;
+    }
+
+    gs_memprot_failed<true>(sz, mem_type);
+
+    return NULL;
+}
+
+template <MemType mem_type>
+void MemoryProtectFunctions::gs_memprot_free_mmap(void *memptr, void *ptr, Size sz, Size &continuousOffset,
+                                                  bool is_real)
+{
+    QvmCriticalSectionGuard qvm_guard;
+    Assert(sz == TYPEALIGN(PAGESIZE, sz));
+
+    // real free only for AllocSetFree block
+    if (is_real) {
+        if (madvise(ptr, sz, MADV_DONTNEED) != 0) {
+            perror("madvise free block");
+            exit(EXIT_FAILURE);
+        }
+        // save the base addr of continuous memory
+        Size off = (Size)((char *)ptr - (char *)memptr) + sz;
+        if (off > continuousOffset)
+            continuousOffset = off;
+        ptr = NULL;
+    }
+
+    if (t_thrd.utils_cxt.gs_mp_inited)
+        memTracker_ReleaseMem<mem_type>(sz);
+}
+
+/* Reallocates memory, respecting memory quota, if enabled */
+template <MemType mem_type>
+void *MemoryProtectFunctions::gs_memprot_realloc_mmap(void *memptr, Size &offset, void *ptr, Size sz, Size newsz,
+                                                      Size &continuousOffset, bool needProtect)
+{
+    Assert(GS_MP_INITED);  // Must be used when memory protect feature is available
+    Assert(sz == TYPEALIGN(PAGESIZE, sz));
+    Assert(newsz == TYPEALIGN(PAGESIZE, newsz));
+
+    void *ret = NULL;
+    bool copy_failed = false;
+
+    {
+        QvmCriticalSectionGuard qvm_guard;
+        if ((newsz > 0) && memTracker_ReserveMem<mem_type>(newsz, needProtect)) {
+            ret = (char *)memptr + offset;
+            errno_t rc = memcpy_s(ret, sz, ptr, sz);
+            if (rc != EOK) {
+                memTracker_ReleaseMem<mem_type>(newsz);
+                copy_failed = true;
+            } else {
+                offset += newsz;
+                if (madvise(ptr, sz, MADV_DONTNEED) != 0) {
+                    perror("madvise realloc block");
+                    exit(EXIT_FAILURE);
+                }
+                Size off = (Size)((char *)ptr - (char *)memptr) + sz;
+                if (off > continuousOffset) {
+                    continuousOffset = off;
+                }
+                memTracker_ReleaseMem<mem_type>(sz);
+                return ret;
+            }
+        } else {
+            gs_memprot_failed<true>(newsz, mem_type);
+            return NULL;
+        }
+    }
+
+    (void)copy_failed;
+    return NULL;
+}
+
+/*
+ * Reserve memory accounting after swap-in. When called from HandlePauseFlag()
+ * with mem_type == MEM_VIR and needProtect == false, uses a strictly
+ * async-signal-safe path (no write_stderr, GetCurrentTimestamp, or ereport).
+ */
+template <MemType mem_type>
+bool MemoryProtectFunctions::gs_memprot_reserve_mmap(Size sz, bool needProtect)
+{
+    Assert(sz == TYPEALIGN(PAGESIZE, sz));
+    if (!t_thrd.utils_cxt.gs_mp_inited) {
+        return true;
+    }
+
+    if (mem_type == MEM_VIR && !needProtect) {
+        int32 tc = t_thrd.utils_cxt.trackedMemChunks;
+        t_thrd.utils_cxt.trackedBytes += (int64)sz;
+        int64 tb = t_thrd.utils_cxt.trackedBytes + eliminateErrorsMemoryBytes;
+        int32 newszChunk = (int32)((uint64)tb >> chunkSizeInBits);
+
+        if (newszChunk > tc) {
+            int32 needChunk = newszChunk - tc;
+            if (t_thrd.shemem_ptr_cxt.mySessionMemoryEntry != NULL) {
+                int32 qTotal = gs_atomic_add_32(
+                    &(t_thrd.shemem_ptr_cxt.mySessionMemoryEntry->queryMemInChunks), needChunk);
+                if (t_thrd.shemem_ptr_cxt.mySessionMemoryEntry->peakChunksQuery < qTotal) {
+                    gs_lock_test_and_set(&(t_thrd.shemem_ptr_cxt.mySessionMemoryEntry->peakChunksQuery), qTotal);
+                }
+            }
+
+            volatile int32 *currSize =
+                t_thrd.utils_cxt.backend_reserved ? &backendUsedMemInChunk : &processMemInChunks;
+            int32 maxSize = t_thrd.utils_cxt.backend_reserved ? backendReservedMemInChunk : maxChunksPerProcess;
+            int32 total = (int32)pg_atomic_add_fetch_u32((volatile uint32 *)currSize, needChunk);
+            if (total < maxSize) {
+                t_thrd.utils_cxt.beyondChunk = 0;
+            }
+            (void)pg_atomic_add_fetch_u32((volatile uint32 *)&dynmicTrackedMemChunks, needChunk);
+            t_thrd.utils_cxt.trackedMemChunks = newszChunk;
+
+            int32 curProcPeak = processMemInChunks + backendUsedMemInChunk;
+            if (peakChunksPerProcess < curProcPeak) {
+                peakChunksPerProcess = curProcPeak;
+            }
+        }
+
+        t_thrd.utils_cxt.basedBytesInQueryLifeCycle += (int64)sz;
+        if (t_thrd.utils_cxt.basedBytesInQueryLifeCycle > t_thrd.utils_cxt.peakedBytesInQueryLifeCycle) {
+            t_thrd.utils_cxt.peakedBytesInQueryLifeCycle = t_thrd.utils_cxt.basedBytesInQueryLifeCycle;
+        }
+        return true;
+    }
+
+    return memTracker_ReserveMem<mem_type>(sz, needProtect);
+}
+
+// add for swap out memory
+template <MemType mem_type>
+void MemoryProtectFunctions::gs_memprot_release_mmap(Size sz)
+{
+    Assert(sz == TYPEALIGN(PAGESIZE, sz));
+    if (t_thrd.utils_cxt.gs_mp_inited)
+        memTracker_ReleaseMem<mem_type>(sz);
 }
 
 /**

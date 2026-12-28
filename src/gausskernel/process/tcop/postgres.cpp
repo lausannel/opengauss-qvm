@@ -19,8 +19,10 @@
  * -------------------------------------------------------------------------
  */
 #include "postgres.h"
+#include "gs_thread.h"
 #include "knl/knl_variable.h"
 #include "catalog/pg_user_status.h"
+#include "utils/mem_coordinator.h"
 
 #include <fcntl.h>
 #include <limits.h>
@@ -6283,6 +6285,80 @@ void HandleExecutorFlag(void)
 {
     if (IS_PGXC_DATANODE)
         u_sess->exec_cxt.executorStopFlag = true;
+}
+
+/*
+ * HandlePauseFlag - Async-signal-safe pause/resume handler invoked from
+ * procsignal_sigusr1_handler() upon PROCSIG_PAUSE_FLAG.
+ *
+ * Uses only lock-free std::atomic operations, Linux futex syscalls, and
+ * signal-safe thread-local memory accounting (no elog/ereport/malloc/mutex).
+ */
+void HandlePauseFlag(void)
+{
+    if (!IS_PGXC_DATANODE) {
+        return;
+    }
+
+    int saved_errno = errno;
+    auto restore_errno = make_defer([saved_errno]() noexcept { errno = saved_errno; });
+
+    QueryInfo *info = memCoordinator_get_active_query_info();
+    if (info == nullptr) {
+        return;
+    }
+
+    if (info->pauseState.load(std::memory_order_acquire) != PAUSE_REQUESTED) {
+        return;
+    }
+
+    if (t_thrd.storage_cxt.num_held_lwlocks > 0 ||
+        t_thrd.storage_cxt.critical_section_depth > 0 ||
+        info->unregistered.load(std::memory_order_acquire)) {
+        uint32_t expected = PAUSE_REQUESTED;
+        if (info->pauseState.compare_exchange_strong(expected, PAUSE_REJECTED, std::memory_order_acq_rel)) {
+            QvmFutexWakeOne(&info->pauseState);
+        }
+        return;
+    }
+
+    uint32_t expected = PAUSE_REQUESTED;
+    if (!info->pauseState.compare_exchange_strong(expected, PAUSE_ACCEPTED, std::memory_order_acq_rel)) {
+        return;
+    }
+    QvmFutexWakeOne(&info->pauseState);
+
+    MemoryProtectFuncDef *func = &GenericFunctions;
+    Size total_swap_size = 0;
+
+    for (;;) {
+        uint32_t wakeSeq = info->workerWakeSeq.load(std::memory_order_seq_cst);
+
+        Size swap_size = info->pendingSwapSize.exchange(0, std::memory_order_acq_rel);
+        if (swap_size > 0) {
+            (*func->release_mmap)(swap_size);
+            total_swap_size += swap_size;
+            info->swapAckSeq.fetch_add(1, std::memory_order_seq_cst);
+            QvmFutexWakeOne(&info->swapAckSeq);
+            continue;
+        }
+
+        if (info->pauseState.load(std::memory_order_acquire) == PAUSE_RESUMING) {
+            break;
+        }
+
+        QvmFutexWait(&info->workerWakeSeq, wakeSeq, nullptr);
+    }
+
+    if (total_swap_size > 0) {
+        (void)(*func->reserve_mmap)(total_swap_size, false);
+        if (t_thrd.shemem_ptr_cxt.mySessionMemoryEntry != NULL) {
+            t_thrd.shemem_ptr_cxt.mySessionMemoryEntry->spillSize += total_swap_size;
+        }
+    }
+
+    info->pauseState.store(PAUSE_IDLE, std::memory_order_release);
+    QvmFutexWakeOne(&info->pauseState);
 }
 
 void handle_terminate_active_sess_socket()

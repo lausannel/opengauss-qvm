@@ -116,7 +116,7 @@ static TupleTableSlot* ExecHashJoin(PlanState* state)
          * each time through.
          */
         CHECK_FOR_INTERRUPTS();
-        
+
         switch (node->hj_JoinState) {
             case HJ_BUILD_HASHTABLE: {
                 /*
@@ -185,9 +185,10 @@ static TupleTableSlot* ExecHashJoin(PlanState* state)
                     oldcxt = MemoryContextSwitchTo(hashNode->ps.nodeContext);
                 }
 
-                hashtable = ExecHashTableCreate((Hash*)hashNode->ps.plan, node->hj_HashOperators,
-                    HJ_FILL_INNER(node) || node->js.nulleqqual != NIL, node->hj_hashCollations);
-                    
+                hashtable = ExecHashTableCreate((Hash *)hashNode->ps.plan, node->hj_HashOperators,
+                    HJ_FILL_INNER(node) || node->js.nulleqqual != NIL, node->hj_hashCollations,
+                    state->state->es_plannedstmt->queryId, state->state->start_time);
+
                 if (oldcxt) {
                     /* enable_memory_limit */
                     MemoryContextSwitchTo(oldcxt);

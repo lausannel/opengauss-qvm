@@ -575,6 +575,28 @@ static bool AutoSpreadMem(Tuplesortstate* state, double* growRatio)
 {
     int64 usedMem = state->allowedMem - state->availMem;
 
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+    (void)usedMem;
+    if (state->availMem < 0) {
+        state->allowedMem -= state->availMem;
+        state->availMem = 0;
+    }
+    int64 minNeed = (int64)state->memtupsize * (int64)sizeof(SortTuple);
+    int64 spreadMem = Max(state->allowedMem, minNeed);
+    if (spreadMem <= 0) {
+        spreadMem = 1024L * 1024L;
+    }
+    if (*growRatio <= 1.0) {
+        *growRatio = DEFAULT_GROW_RATIO;
+    }
+    state->allowedMem += spreadMem;
+    state->availMem += spreadMem;
+    state->spreadNum++;
+
+    AllocSetContext* set = (AllocSetContext*)(state->sortcontext);
+    set->maxSpaceSize += spreadMem;
+    return true;
+#else
     /* For concurrent case, we don't allow sort to spread a lot */
     if (!gs_sysmemory_busy(usedMem * state->dop, true) && state->maxMem > state->allowedMem &&
         (state->spreadNum < 2 || g_instance.wlm_cxt->stat_manager.comp_count == 1)) {
@@ -609,6 +631,7 @@ static bool AutoSpreadMem(Tuplesortstate* state, double* growRatio)
             pgstat_add_warning_spill_on_memory_spread();
         }
     }
+#endif
 
     return false;
 }
@@ -804,6 +827,24 @@ static Tuplesortstate* tuplesort_begin_common(int64 workMem, bool randomAccess, 
     sortcontext = AllocSetContextCreate(CurrentMemoryContext, "TupleSort main", ALLOCSET_DEFAULT_MINSIZE,
         ALLOCSET_DEFAULT_INITSIZE, ALLOCSET_DEFAULT_MAXSIZE, STANDARD_CONTEXT, workMem * 1024L);
     
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+    auto queryId = u_sess->debug_query_id;
+    instr_time startTime;
+    INSTR_TIME_SET_CURRENT(startTime);
+    int userPriority = u_sess->attr.attr_sql.autoswap_query_priority;
+    tuplecontext = AllocSetContextCreate(sortcontext,
+                                         "Caller tuples",
+                                         ALLOCSET_DEFAULT_MINSIZE,
+                                         ALLOCSET_DEFAULT_INITSIZE,
+                                         ALLOCSET_DEFAULT_MAXSIZE,
+                                         HETEROGENOUS_CONTEXT,
+                                         workMem * 1024L,
+                                         false,
+                                         queryId,
+                                         userPriority,
+                                         0,
+                                         startTime);
+#else
     tuplecontext = AllocSetContextCreate(sortcontext,
                                          "Caller tuples",
                                          ALLOCSET_DEFAULT_MINSIZE,
@@ -811,6 +852,7 @@ static Tuplesortstate* tuplesort_begin_common(int64 workMem, bool randomAccess, 
                                          ALLOCSET_DEFAULT_MAXSIZE,
                                          STANDARD_CONTEXT,
                                          workMem * 1024L);
+#endif
 
     /*
      * Make the Tuplesortstate within the per-sort context.  This way, we
@@ -1349,10 +1391,12 @@ static bool grow_memtuples(Tuplesortstate* state)
     double growRatio = Min(DEFAULT_GROW_RATIO, ((double)((double)growMemTotal / sizeof(SortTuple)) / memtupsize));
     double unspreadGrowRatio = growRatio;
 
+#ifndef ENABLE_MEMORY_CONTEXT_SWAP
     /* Forget it if we've already maxed out memtuples, per comment above */
     if (!state->growmemtuples) {
         return false;
     }
+#endif
 
     /* Select new value of memtupsize */
     if (memNowUsed <= state->availMem) {
@@ -1417,6 +1461,37 @@ static bool grow_memtuples(Tuplesortstate* state)
     if (state->availMem < (long)((newmemtupsize - memtupsize) * sizeof(SortTuple)))
         needAutoSpread = true;
 
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+    if (needAutoSpread) {
+        (void)AutoSpreadMem(state, &growRatio);
+    }
+
+    int newsize = (int)(memtupsize * growRatio);
+    if (newsize <= memtupsize) {
+        newsize = memtupsize + Max(1, memtupsize / 2);
+    }
+    int64 needGrowthBytes = (int64)(newsize - memtupsize) * (int64)sizeof(SortTuple);
+
+    int64_t waitCount = 0;
+    while (!gs_sysmemory_avail(needGrowthBytes)) {
+        if (waitCount > 10000) {
+            ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_RESOURCES),
+                errmsg("insufficient memory allowed for sort: %ld", needGrowthBytes)));
+        }
+        pg_usleep(1000L);
+        waitCount++;
+    }
+
+    FREEMEM(state, GetMemoryChunkSpace(state->memtuples));
+    state->memtupsize = newsize;
+    state->memtuples = (SortTuple*)repalloc_huge(state->memtuples, (Size)state->memtupsize * sizeof(SortTuple));
+    USEMEM(state, GetMemoryChunkSpace(state->memtuples));
+    if (state->availMem < 0) {
+        state->allowedMem -= state->availMem;
+        state->availMem = 0;
+    }
+    return true;
+#else
     if (gs_sysmemory_busy(memNowUsed * state->dop, true)) {
         MEMCTL_LOG(LOG,
             "Sort(%d) early spilled, workmem: %ldKB, availmem: %ldKB",
@@ -1469,6 +1544,7 @@ noalloc:
     /* If for any reason we didn't realloc, shut off future attempts */
     state->growmemtuples = false;
     return false;
+#endif
 }
 
 #ifdef PGXC
@@ -1664,6 +1740,7 @@ static void puttuple_common(Tuplesortstate* state, SortTuple* tuple)
 
             if (state->memtupcount > 0)
                 state->width = state->width / state->memtupcount;
+#ifndef ENABLE_MEMORY_CONTEXT_SWAP
             if (LACKMEM(state)) {
                 AllocSetContext* set = (AllocSetContext*)(state->sortcontext);
                 int64 usedMem = state->allowedMem - state->availMem;
@@ -1682,6 +1759,7 @@ static void puttuple_common(Tuplesortstate* state, SortTuple* tuple)
              * Nope; time to switch to tape-based operation.
              */
             inittapes(state, true);
+#endif
 
             /*
              * Cache memory size info into Tuplesortstate before tuple memory is released
@@ -1707,12 +1785,14 @@ static void puttuple_common(Tuplesortstate* state, SortTuple* tuple)
                             state->memtupsize)));
 #endif
 
+#ifndef ENABLE_MEMORY_CONTEXT_SWAP
             state->memtupsize = state->memtupcount;
 
             /*
              * Dump tuples until we are back under the limit.
              */
             dumptuples(state, false);
+#endif
 
 #ifdef TRACE_SORT
             if (u_sess->attr.attr_common.trace_sort)

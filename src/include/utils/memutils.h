@@ -27,6 +27,7 @@ enum MemoryContextType {
     SHARED_CONTEXT,    // shared context used by different threads
     MEMALIGN_CONTEXT,  // the context only used to allocate the aligned memory
     MEMALIGN_SHRCTX,   // the shared context only used to allocate the aligned memory
+    HETEROGENOUS_CONTEXT,   // heterogenous context, allocate space from both memory and storage
 };
 
 /*
@@ -79,6 +80,7 @@ typedef struct StandardChunkHeader {
 } StandardChunkHeader;
 
 #define STANDARDCHUNKHEADERSIZE MAXALIGN(sizeof(StandardChunkHeader))
+#define ENABLE_MEMORY_CONTEXT_SWAP
 
 // Process wise memory context
 //
@@ -139,7 +141,8 @@ extern MemoryContext MemoryContextCreate(
 /* aset.c */
 extern MemoryContext AllocSetContextCreate(MemoryContext parent, const char* name, Size minContextSize,
     Size initBlockSize, Size maxBlockSize, MemoryContextType type = STANDARD_CONTEXT,
-    Size maxSize = DEFAULT_MEMORY_CONTEXT_MAX_SIZE, bool isSession = false);
+    Size maxSize = DEFAULT_MEMORY_CONTEXT_MAX_SIZE, bool isSession = false,
+    uint64 queryId = 0, uint32 userPriority = 0, Size est_in_mem_bytes = 0, instr_time query_start_time = {0, 0});
 
 /*
  * Recommended default alloc parameters, suitable for "ordinary" contexts

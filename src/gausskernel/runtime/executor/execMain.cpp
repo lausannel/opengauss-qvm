@@ -1245,6 +1245,10 @@ void InitPlan(QueryDesc *queryDesc, int eflags)
     /*
      * initialize the node's execution state
      */
+    instr_time starttime;
+    (void)INSTR_TIME_SET_CURRENT(starttime);
+    estate->start_time.tv_sec = starttime.tv_sec;
+    estate->start_time.tv_usec = starttime.tv_usec;
     estate->es_range_table = rangeTable;
     estate->es_plannedstmt = plannedstmt;
 #ifdef ENABLE_MOT

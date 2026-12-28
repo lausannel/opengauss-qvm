@@ -1405,6 +1405,7 @@ static void knl_t_storage_init(knl_t_storage_context* storage_cxt)
 
     storage_cxt->isSwitchoverLockHolder = false;
     storage_cxt->num_held_lwlocks = 0;
+    storage_cxt->critical_section_depth = 0;
     storage_cxt->held_lwlocks = (LWLockHandle*)palloc0(MAX_SIMUL_LWLOCKS * sizeof(LWLockHandle));
     storage_cxt->lock_addin_request = 0;
     storage_cxt->lock_addin_request_allowed = true;

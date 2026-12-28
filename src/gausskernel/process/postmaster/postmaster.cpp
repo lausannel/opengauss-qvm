@@ -64,9 +64,11 @@
  *
  * -------------------------------------------------------------------------
  */
+#include "knl/knl_instance.h"
 #include "postgres.h"
 #include "knl/knl_variable.h"
 #include "gs_bbox.h"
+#include "utils/mem_coordinator.h"
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -2969,6 +2971,8 @@ int PostmasterMain(int argc, char* argv[])
 
     /* start reaper backend thread which is always alive. */
     g_instance.pid_cxt.ReaperBackendPID = initialize_util_thread(REAPER);
+    g_instance.pid_cxt.MemCoordPID = initialize_util_thread(MEM_COORDINATOR_THREAD);
+
 
     /*
      * Reset whereToSendOutput from DestDebug (its starting state) to
@@ -13728,6 +13732,14 @@ int GaussDbThreadMain(knl_thread_arg* arg)
             proc_exit(0);
         } break;
 
+        case MEM_COORDINATOR_THREAD:{
+            InitShmemAccess(UsedShmemSegAddr);
+            InitAuxiliaryProcess();
+            CreateSharedMemoryAndSemaphores(false, 0);
+            MemCoordinatorMain();
+            proc_exit(0);
+        } break;
+
         case LOGICAL_READ_RECORD: {
             t_thrd.proc_cxt.MyPMChildSlot = AssignPostmasterChildSlot();
             if (t_thrd.proc_cxt.MyPMChildSlot == -1) {
@@ -14260,6 +14272,7 @@ static ThreadMetaData GaussdbThreadGate[] = {
     { GaussDbThreadMain<APPLY_WORKER>, APPLY_WORKER, "applyworker", "apply worker" },
     { GaussDbThreadMain<STACK_PERF_WORKER>, STACK_PERF_WORKER, "stack_perf", "stack perf worker" },
     { GaussDbThreadMain<DMS_AUXILIARY_THREAD>, DMS_AUXILIARY_THREAD, "dms_auxiliary", "maintenance xmin in dms" },
+    { GaussDbThreadMain<MEM_COORDINATOR_THREAD>, MEM_COORDINATOR_THREAD, "mem_coordinator", "memory coordinator" },
 
     /* Keep the block in the end if it may be absent !!! */
 #ifdef ENABLE_MULTIPLE_NODES

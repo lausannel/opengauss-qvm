@@ -44,6 +44,7 @@ typedef enum {
     MEM_THRD,
     MEM_SESS,
     MEM_SHRD,
+    MEM_VIR  // new type for virtual memory context
 } MemType;
 
 class GenericMemoryAllocator {
@@ -51,6 +52,48 @@ public:
     static MemoryContext AllocSetContextCreate(_in_ MemoryContext parent, _in_ const char* name,
         _in_ Size minContextSize, _in_ Size initBlockSize, _in_ Size maxBlockSize, _in_ Size maxSize,
         _in_ bool isShared, _in_ bool isSession);
+
+    template <bool memoryprotect_enable, bool is_shared, bool is_tracked>
+    static void* AllocSetAlloc(_in_ MemoryContext context, _in_ Size align, _in_ Size size, const char* file, int line);
+
+    template <bool memoryprotect_enable, bool is_shared, bool is_tracked>
+    static void AllocSetFree(_in_ MemoryContext context, _in_ void* pointer);
+
+    template <bool memoryprotect_enable, bool is_shared, bool is_tracked>
+    static void* AllocSetRealloc(
+        _in_ MemoryContext context, _in_ void* pointer, _in_ Size align, _in_ Size size, const char* file, int line);
+
+    static void AllocSetInit(_in_ MemoryContext context);
+
+    template <bool memoryprotect_enable, bool is_shared, bool is_tracked>
+    static void AllocSetReset(_in_ MemoryContext context);
+
+    template <bool memoryprotect_enable, bool is_shared, bool is_tracked>
+    static void AllocSetDelete(_in_ MemoryContext context);
+
+    static Size AllocSetGetChunkSpace(_in_ MemoryContext context, _in_ void* pointer);
+
+    static bool AllocSetIsEmpty(_in_ MemoryContext context);
+
+    static void AllocSetStats(_in_ MemoryContext context, _in_ int level);
+
+#ifdef MEMORY_CONTEXT_CHECKING
+    static void AllocSetCheck(_in_ MemoryContext context);
+#endif
+
+private:
+    static void AllocSetContextSetMethods(_in_ unsigned long value, MemoryContextMethods* method);
+
+    template <bool memoryprotect_enable, bool is_shared, bool is_tracked>
+    static void AllocSetMethodDefinition(MemoryContextMethods* method);
+};
+
+class HeteroMemoryAllocator {
+public:
+    static MemoryContext AllocSetContextCreate(_in_ MemoryContext parent, _in_ const char* name,
+        _in_ Size minContextSize, _in_ Size initBlockSize, _in_ Size maxBlockSize, _in_ Size maxSize,
+        _in_ bool isShared, _in_ bool isSession, _in_ uint64 queryId, _in_ uint32 userPriority,
+        _in_ Size est_in_mem_bytes, _in_ instr_time query_start_time);     
 
     template <bool memoryprotect_enable, bool is_shared, bool is_tracked>
     static void* AllocSetAlloc(_in_ MemoryContext context, _in_ Size align, _in_ Size size, const char* file, int line);
@@ -227,6 +270,20 @@ public:
 
     template <MemType mem_type>
     static void gs_memprot_release(Size sz);
+
+    template <MemType mem_type>
+    static void *gs_memprot_malloc_mmap(void *memptr, Size &offset, Size sz, bool needProtect);
+
+    template <MemType mem_type>
+    static void gs_memprot_free_mmap(void *memptr, void *ptr, Size sz, Size &continuousOffset, bool is_real);
+
+    template <MemType mem_type>
+    static void *gs_memprot_realloc_mmap(void *memptr, Size &offset, void *ptr, Size sz, Size newsz,
+                                         Size &continuousOffset, bool needProtect);
+    template <MemType mem_type>
+    static bool gs_memprot_reserve_mmap(Size sz, bool needProtect);
+    template <MemType mem_type>
+    static void gs_memprot_release_mmap(Size sz);
 };
 
 extern int alloc_trunk_size(int width);

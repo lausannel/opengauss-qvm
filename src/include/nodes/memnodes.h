@@ -123,6 +123,14 @@ typedef void* AllocPointer;
 
 #define ALLOCSET_NUM_FREELISTS 11
 
+enum VirCxtType {
+    Vir_Join,
+    Vir_Agg,
+    Vir_Sort,
+    Vir_HashTable,
+    Vir_Unknown,
+};
+
 /*
  * AllocSetContext is our standard implementation of MemoryContext.
  *
@@ -149,7 +157,20 @@ typedef struct AllocSetContext {
     /* maximum memory allocation of MemoryContext.For more information,we could see @StackSetContext too. */
     Size maxSpaceSize;
 
-    MemoryTrack track; /* used to track the memory allocation information */
+    MemoryTrack track;    /* used to track the memory allocation information */
+    int mmapFd;           /* mmap file*/
+    char *mmapPtr = NULL; /* mmap space of context, not always valid*/
+    Size mmapSize;
+    Size mmapOffset;
+    Size mmapContinuousOffset; /* continuous memory offset in mmap space*/
+    Size swappableBytes;       /* memory size can be swapped*/
+    uint64 queryId;
+    ThreadId threadId;               /* thread id of context owner */
+    Size est_in_mem_bytes;           /* estimated in-memory bytes */
+    bool hasSwapped;                 /* has swapped out */
+    bool isRegistered;               /* registered with memory coordinator */
+    Size swapSize;                   /* swap size, shared with memory coordinator */
+    VirCxtType cxtType;              /* cxt type */
 } AllocSetContext;
 
 typedef AllocSetContext* AllocSet;
@@ -272,6 +293,12 @@ typedef struct MemoryProtectFuncDef {
     void (*free)(void* ptr, Size sz);
     void* (*realloc)(void* ptr, Size oldsz, Size newsz, bool needProtect);
     int (*memalign)(void** memptr, Size alignment, Size sz, bool needProtect);
+    void *(*malloc_mmap)(void *memptr, Size &offset, Size sz, bool needProtect);
+    void (*free_mmap)(void *memptr, void *ptr, Size sz, Size &continuousOffset, bool is_real);
+    void *(*realloc_mmap)(void *memptr, Size &offset, void *ptr, Size sz, Size newsz, Size &continuousOffset,
+                          bool needProtect);
+    bool (*reserve_mmap)(Size sz, bool needProtect);
+    void (*release_mmap)(Size sz);
 } MemoryProtectFuncDef;
 
 extern MemoryProtectFuncDef GenericFunctions;

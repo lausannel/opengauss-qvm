@@ -66,6 +66,7 @@
  *    quick, before we're queued, since after Phase 2 we're already queued.
  * -------------------------------------------------------------------------
  */
+#include "knl/knl_thread.h"
 #include "postgres.h"
 #include "knl/knl_variable.h"
 
@@ -1269,6 +1270,8 @@ const float NEED_UPDATE_LOCKID_QUEUE_SLOT = 0.6;
  */
 bool LWLockAcquire(LWLock *lock, LWLockMode mode, bool need_update_lockid)
 {
+    t_thrd.storage_cxt.critical_section_depth++;
+    __asm__ __volatile__("" ::: "memory");
     PGPROC *proc = t_thrd.proc;
     bool result = true;
     int extraWaits = 0;
@@ -1468,12 +1471,17 @@ bool LWLockConditionalAcquire(LWLock *lock, LWLockMode mode)
      * manipulations of data structures in shared memory.
      */
     HOLD_INTERRUPTS();
+    t_thrd.storage_cxt.critical_section_depth++;
+    __asm__ __volatile__("" ::: "memory");
 
     /* Check for the lock */
     mustwait = LWLockAttemptLock(lock, mode);
     if (mustwait) {
         /* Failed to get lock, so release interrupt holdoff */
         RESUME_INTERRUPTS();
+        __asm__ __volatile__("" ::: "memory");
+    t_thrd.storage_cxt.critical_section_depth--;
+        Assert(t_thrd.storage_cxt.critical_section_depth >= 0);
         LOG_LWDEBUG("LWLockConditionalAcquire", lock, "failed");
         TRACE_POSTGRESQL_LWLOCK_CONDACQUIRE_FAIL(T_NAME(lock), mode);
     } else {
@@ -1501,6 +1509,8 @@ bool LWLockConditionalAcquire(LWLock *lock, LWLockMode mode)
  */
 bool LWLockAcquireOrWait(LWLock *lock, LWLockMode mode)
 {
+    t_thrd.storage_cxt.critical_section_depth++;
+    __asm__ __volatile__("" ::: "memory");
     PGPROC *proc = t_thrd.proc;
     bool mustwait = false;
     int extraWaits = 0;
@@ -1593,6 +1603,9 @@ bool LWLockAcquireOrWait(LWLock *lock, LWLockMode mode)
     if (mustwait) {
         /* Failed to get lock, so release interrupt holdoff */
         RESUME_INTERRUPTS();
+        __asm__ __volatile__("" ::: "memory");
+    t_thrd.storage_cxt.critical_section_depth--;
+        Assert(t_thrd.storage_cxt.critical_section_depth >= 0);
         LOG_LWDEBUG("LWLockAcquireOrWait", lock, "failed");
         TRACE_POSTGRESQL_LWLOCK_WAIT_UNTIL_FREE_FAIL(T_NAME(lock), mode);
     } else {
@@ -1740,7 +1753,7 @@ bool LWLockWaitForVar(LWLock *lock, uint64 *valptr, uint64 oldval, uint64 *newva
      * Now okay to allow cancel/die interrupts.
      */
     RESUME_INTERRUPTS();
-
+    
     return result;
 }
 
@@ -1862,6 +1875,9 @@ void LWLockRelease(LWLock *lock)
 
     /* Now okay to allow cancel/die interrupts. */
     RESUME_INTERRUPTS();
+    __asm__ __volatile__("" ::: "memory");
+    t_thrd.storage_cxt.critical_section_depth--;
+    Assert(t_thrd.storage_cxt.critical_section_depth >= 0);
 }
 
 /*
@@ -1979,7 +1995,8 @@ void LWLockOwn(LWLock *lock)
     if (!((expected_state & LW_LOCK_MASK) > 0 || (expected_state & LW_VAL_EXCLUSIVE) > 0)) {
         ereport(ERROR, (errcode(ERRCODE_LOCK_NOT_AVAILABLE), errmsg("lock %s is not held", T_NAME(lock))));
     }
-
+    t_thrd.storage_cxt.critical_section_depth++;
+    __asm__ __volatile__("" ::: "memory");
     t_thrd.storage_cxt.held_lwlocks[t_thrd.storage_cxt.num_held_lwlocks++].lock = lock;
 
     HOLD_INTERRUPTS();
@@ -2023,6 +2040,9 @@ void LWLockDisown(LWLock *lock)
     }
 
     RESUME_INTERRUPTS();
+    __asm__ __volatile__("" ::: "memory");
+    t_thrd.storage_cxt.critical_section_depth--;
+    Assert(t_thrd.storage_cxt.critical_section_depth >= 0);
 }
 
 /* get the address of num_held_lwlocks */

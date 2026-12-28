@@ -12,6 +12,7 @@
  *
  * -------------------------------------------------------------------------
  */
+#include "knl/knl_session.h"
 #include "postgres.h"
 #include "knl/knl_variable.h"
 
@@ -71,6 +72,7 @@
 #include "vecexecutor/vecsetop.h"
 #include "vectorsonic/vsonichashagg.h"
 #include "workload/cpwlm.h"
+#include "workload/memctl.h"
 #include "workload/workload.h"
 #include "pgxc/execRemote.h"
 #ifdef PGXC
@@ -1068,10 +1070,13 @@ void ExplainOnePlan(
         if (!((unsigned int)eflags & EXEC_FLAG_EXPLAIN_ONLY)) {
             WLMInitQueryPlan(queryDesc);
             dywlm_client_manager(queryDesc);
+            CalculateQueryMemMain(queryDesc->plannedstmt, false, true);
         } else if (DY_MEM_ADJ(queryDesc->plannedstmt)) {
             /* for explain statement, dywlm will not adjust the mem, so adjust it here */
             bool use_tenant = (u_sess->wlm_cxt->wlm_params.rpdata.rpoid != DEFAULT_POOL_OID);
             CalculateQueryMemMain(queryDesc->plannedstmt, use_tenant, true);
+        } else {
+            CalculateQueryMemMain(queryDesc->plannedstmt, false, false);
         }
     }
 
@@ -2068,6 +2073,26 @@ static void ExplainNode(
     /* Fetch plan node's plain text info */
     GetPlanNodePlainText(plan, &pname, &sname, &strategy, &operation, &pt_operation, &pt_options);
 
+    if (relationship == NULL) {
+        ExplainOpenGroup("Query", "Query", true, es);
+        ExplainPropertyLong("Debug Id", u_sess->debug_query_id, es);
+        ExplainCloseGroup("Query", "Query", true, es);
+        // Add query level estimated memory
+        ExplainOpenGroup("Memory", "Memory", true, es);
+        ExplainPropertyLong("Query-Level Estimated Max Memory (KB)", es->pstmt->query_mem[0], es);
+        ExplainPropertyLong("Query-Level Estimated Min Memory (KB)", es->pstmt->query_mem[1], es);
+        if (u_sess->attr.attr_memory.memory_tracking_mode > MEMORY_TRACKING_PEAKMEMORY &&
+            t_thrd.utils_cxt.ExecutorMemoryTrack) {
+            ExplainPropertyLong("Query-Level Peak Memory (KB)",
+                                t_thrd.utils_cxt.ExecutorMemoryTrack->allBytesPeak / 1024, es);
+        }
+        ExplainCloseGroup("Memory", "Memory", true, es);
+
+        ExplainOpenGroup("Spill", "Spill", true, es);
+        ExplainPropertyLong("Query-Level Spill Size (B)", t_thrd.shemem_ptr_cxt.mySessionMemoryEntry->spillSize, es);
+        ExplainCloseGroup("Spill", "Spill", true, es);
+
+    }
     ExplainOpenGroup("Plan", relationship ? NULL : "Plan", true, es);
 
     if (es->format == EXPLAIN_FORMAT_TEXT) {

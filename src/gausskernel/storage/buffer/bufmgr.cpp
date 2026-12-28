@@ -6757,17 +6757,21 @@ void shared_buffer_write_error_callback(void *arg)
  */
 uint64 LockBufHdr(BufferDesc *desc)
 {
+    t_thrd.storage_cxt.critical_section_depth++;
+    __asm__ __volatile__("" ::: "memory");
 #ifndef ENABLE_THREAD_CHECK
     SpinDelayStatus delayStatus = init_spin_delay(desc);
 #endif
+
     uint64 old_buf_state;
 
     while (true) {
         /* set BM_LOCKED flag */
         old_buf_state = pg_atomic_fetch_or_u64(&desc->state, BM_LOCKED);
         /* if it wasn't set before we're OK */
-        if (!(old_buf_state & BM_LOCKED))
+        if (!(old_buf_state & BM_LOCKED)){
             break;
+        }
 #ifndef ENABLE_THREAD_CHECK
         perform_spin_delay(&delayStatus);
 #endif
@@ -6784,8 +6788,11 @@ uint64 LockBufHdr(BufferDesc *desc)
 const int MAX_SPINS_RETRY_TIMES = 100;
 bool retryLockBufHdr(BufferDesc *desc, uint64 *buf_state)
 {
+    t_thrd.storage_cxt.critical_section_depth++;
+    __asm__ __volatile__("" ::: "memory");
     uint64 old_buf_state = pg_atomic_read_u64(&desc->state);
     uint64 retry_times = 0;
+
 
     /* set BM_LOCKED flag */
     for (retry_times = 0; retry_times < MAX_SPINS_RETRY_TIMES; retry_times++) {
@@ -6804,6 +6811,9 @@ bool retryLockBufHdr(BufferDesc *desc, uint64 *buf_state)
     }
 
     *buf_state = old_buf_state;
+    __asm__ __volatile__("" ::: "memory");
+    t_thrd.storage_cxt.critical_section_depth--;
+    Assert(t_thrd.storage_cxt.critical_section_depth >= 0);
     return false;
 }
 

@@ -280,6 +280,8 @@ void procsignal_sigusr1_handler(SIGNAL_ARGS)
         HandlePoolerReload();
     if (CheckProcSignal(PROCSIG_MEMORYCONTEXT_DUMP))
         HandleMemoryContextDump();
+    if(CheckProcSignal(PROCSIG_PAUSE_FLAG))
+        HandlePauseFlag();
     if (CheckProcSignal(PROCSIG_EXECUTOR_FLAG))
         HandleExecutorFlag();
     if (CheckProcSignal(PROCSIG_UPDATE_WORKLOAD_DATA))

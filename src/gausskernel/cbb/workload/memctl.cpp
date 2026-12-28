@@ -1094,7 +1094,7 @@ void CalculateQueryMemMain(PlannedStmt* stmt, bool use_tenant, bool called_by_wl
      * Phase 1: traverse the whole plan tree, to figure out the group info, and
      * assign memory usage to the plan operator
      */
-    ctx.dnExec = false;
+    ctx.dnExec = true;
     ctx.groupTree = NULL;
     ctx.groupNode = NULL;
     ctx.nextGroupId = 0;
@@ -1220,6 +1220,19 @@ void CalculateQueryMemMain(PlannedStmt* stmt, bool use_tenant, bool called_by_wl
     result = MethodPlanMemCalculateWalker((Node*)stmt->planTree, &ctx);
 
     Assert(!result);
+
+    // As the plan tree contains no remote queries, queryMemKB is left unset (i.e., 0) because
+    // plan_tree_worker in planmem_walker.cpp does not record memory usage in such cases.
+    // Consequently, the total query memory consumption can be estimated by taking
+    // the maximum memory usage among all node groups.
+    for (int i = 0; i < ctx.ng_num; i++) {
+        ctx.ng_queryMemKBArray[i].queryMemKB =
+            Max(ctx.ng_queryMemKBArray[i].queryMemKB, ctx.ng_queryMemKBArray[i].currQueryMemKB);
+        ctx.ng_queryMemKBArray[i].minQueryMemKB = Max(ctx.ng_queryMemKBArray[i].minQueryMemKB,
+            ctx.ng_queryMemKBArray[i].minCurrQueryMemKB);
+    }
+    SetQueryMem(&ctx, stmt, no_stats);
+
     ReleaseResource(&ctx);
 }
 

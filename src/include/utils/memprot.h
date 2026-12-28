@@ -31,7 +31,8 @@
 #define BITS_IN_MB 20
 #define BITS_IN_KB 10
 
-#define MIN_PROCESS_LIMIT (2 * 1024 * 1024)  // 2GB
+// #define MIN_PROCESS_LIMIT (2 * 1024 * 1024)  // 2GB
+#define MIN_PROCESS_LIMIT (512 * 1024)  // 512MB
 #define MEMPROT_INIT_SIZE 200                // 200MB for initialization memory
 
 #define CHUNKS_TO_MB(chunks) ((chunks) << (chunkSizeInBits - BITS_IN_MB))
@@ -102,5 +103,57 @@ extern void gs_memprot_reset_beyondchunk(void);
 #define GS_MEMPROT_SHARED_FREE(ptr, sz) MemoryProtectFunctions::gs_memprot_free<MEM_SHRD>(ptr, sz)
 
 extern int getSessionMemoryUsageMB();
+
+static inline void gs_print_max_dynamic_memory_info()
+{
+    int max_dynamic_memory = (int)(maxChunksPerProcess << (chunkSizeInBits - BITS_IN_MB));
+    elog(LOG, "max_dynamic_memory: %d\n", max_dynamic_memory);
+}
+
+static inline void get_timestamp_ns(struct timespec *ts)
+{
+    clock_gettime(CLOCK_MONOTONIC, ts);
+}
+
+static inline uint64 elapsed_time_ns(struct timespec *start, struct timespec *end)
+{
+    uint64_t seconds = (uint64_t)(end->tv_sec - start->tv_sec);
+    int64_t nanoseconds = end->tv_nsec - start->tv_nsec;
+
+    if (nanoseconds < 0) {
+        seconds--;
+        nanoseconds += 1000000000L;
+    }
+
+    return (seconds * 1000000000ULL) + (uint64_t)nanoseconds;
+}
+
+static inline uint64 elapsed_time_us(instr_time *start, instr_time *end)
+{
+    uint64 seconds = (uint64)(end->tv_sec - start->tv_sec);
+    int64 microseconds = end->tv_usec - start->tv_usec;
+    if (microseconds < 0) {
+        seconds--;
+        microseconds += 1000000;
+    }
+    return (seconds * 1000000UL) + (uint64)microseconds;
+}
+
+static inline uint64 elapsed_time_ms(instr_time *start, instr_time *end)
+{
+    uint64 seconds = (uint64)(end->tv_sec - start->tv_sec);
+    int64 microseconds = end->tv_usec - start->tv_usec;
+    if (microseconds < 0) {
+        seconds--;
+        microseconds += 1000000;
+    }
+    return (seconds * 1000UL) + ((uint64)microseconds / 1000UL);
+}
+
+#define PAGESIZE 4096
+extern unsigned int gs_max_dynamic_memory_info();
+extern unsigned int gs_dynamic_used_memory_info();
+extern bool gs_sysmemory_busy_new();
+extern bool gs_sysmemory_will_busy(int64 requestedBytes);
 
 #endif

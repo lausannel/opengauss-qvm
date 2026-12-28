@@ -181,7 +181,7 @@ static int string_compare(const char* key1, const char* key2, Size keysize)
  * on the small side and let the table grow if it's exceeded.  An overly
  * large nelem will penalize hash_seq_search speed without buying much.
  */
-HTAB* hash_create(const char* tabname, long nelem, HASHCTL* info, int flags)
+HTAB* hash_create(const char* tabname, long nelem, HASHCTL* info, int flags, bool use_heterogeneous_mem)
 {
     HTAB* hashp = NULL;
     HASHHDR* hctl = NULL;
@@ -227,11 +227,39 @@ HTAB* hash_create(const char* tabname, long nelem, HASHCTL* info, int flags)
                 ALLOCSET_DEFAULT_MAXSIZE,
                 SHARED_CONTEXT);
         } else {
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+        if (use_heterogeneous_mem) {
+            auto queryId = u_sess->debug_query_id;
+            instr_time startTime;
+            INSTR_TIME_SET_CURRENT(startTime);
+            int userPriority = u_sess->attr.attr_sql.autoswap_query_priority;
+            Size maxSize = (Size)u_sess->attr.attr_memory.work_mem * 1024;
+            t_thrd.dyhash_cxt.CurrentDynaHashCxt = AllocSetContextCreate(t_thrd.dyhash_cxt.CurrentDynaHashCxt,
+                tabname,
+                ALLOCSET_DEFAULT_MINSIZE,
+                ALLOCSET_DEFAULT_INITSIZE,
+                ALLOCSET_DEFAULT_MAXSIZE,
+                HETEROGENOUS_CONTEXT,
+                maxSize,
+                false,
+                queryId,
+                userPriority,
+                0,
+                startTime);
+        } else {
             t_thrd.dyhash_cxt.CurrentDynaHashCxt = AllocSetContextCreate(t_thrd.dyhash_cxt.CurrentDynaHashCxt,
                 tabname,
                 ALLOCSET_DEFAULT_MINSIZE,
                 ALLOCSET_DEFAULT_INITSIZE,
                 ALLOCSET_DEFAULT_MAXSIZE);
+        }
+#else
+        t_thrd.dyhash_cxt.CurrentDynaHashCxt = AllocSetContextCreate(t_thrd.dyhash_cxt.CurrentDynaHashCxt,
+            tabname,
+            ALLOCSET_DEFAULT_MINSIZE,
+            ALLOCSET_DEFAULT_INITSIZE,
+            ALLOCSET_DEFAULT_MAXSIZE);
+#endif
         }
     }
 

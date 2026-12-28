@@ -2052,6 +2052,37 @@ AggState* ExecInitAgg(Agg* node, EState* estate, int eflags)
      * per-grouping-set aggcontexts replaces the standalone
      * memory context formerly used to hold transition values.
      */
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+    if (node->aggstrategy == AGG_HASHED) {
+        auto queryId = estate->es_plannedstmt->queryId;
+        auto query_start_time = estate->start_time;
+        int userPriority = u_sess->attr.attr_sql.autoswap_query_priority;
+        for (i = 0; i < numGroupingSets; ++i) {
+            aggstate->aggcontexts[i] = AllocSetContextCreate(CurrentMemoryContext,
+                "AggContext",
+                ALLOCSET_DEFAULT_MINSIZE,
+                ALLOCSET_DEFAULT_INITSIZE,
+                ALLOCSET_DEFAULT_MAXSIZE,
+                HETEROGENOUS_CONTEXT,
+                workMem * 1024L,
+                false,
+                queryId,
+                userPriority,
+                0,
+                query_start_time);
+        }
+    } else {
+        for (i = 0; i < numGroupingSets; ++i) {
+            aggstate->aggcontexts[i] = AllocSetContextCreate(CurrentMemoryContext,
+                "AggContext",
+                ALLOCSET_DEFAULT_MINSIZE,
+                ALLOCSET_DEFAULT_INITSIZE,
+                ALLOCSET_DEFAULT_MAXSIZE,
+                STANDARD_CONTEXT,
+                workMem * 1024L);
+        }
+    }
+#else
     for (i = 0; i < numGroupingSets; ++i) {
         aggstate->aggcontexts[i] = AllocSetContextCreate(CurrentMemoryContext,
             "AggContext",
@@ -2061,6 +2092,7 @@ AggState* ExecInitAgg(Agg* node, EState* estate, int eflags)
             STANDARD_CONTEXT,
             workMem * 1024L);
     }
+#endif
 
     ExecAssignExprContext(estate, &aggstate->ss.ps);
 
@@ -2968,6 +3000,7 @@ FORCE_INLINE void agg_spill_to_disk(AggWriteFileControl* TempFileControl, TupleH
         int64 totalSize = set->totalSpace;
         TempFileControl->inmemoryRownum++; /* add 1 when insert one slot to hash table */
         /* compute totalSize of AggContext and TupleHashTable */
+#ifndef ENABLE_MEMORY_CONTEXT_SWAP
         int64 usedSize = totalSize + TempFileControl->inmemoryRownum * hashtable->entrysize;
         bool sysBusy = gs_sysmemory_busy(usedSize * dop, false);
         /* next slot will be inserted into temp file when that useful memory more than total memory */
@@ -3034,6 +3067,7 @@ FORCE_INLINE void agg_spill_to_disk(AggWriteFileControl* TempFileControl, TupleH
                 pgstat_increase_session_spill();
             }
         }
+#endif
     }
 }
 

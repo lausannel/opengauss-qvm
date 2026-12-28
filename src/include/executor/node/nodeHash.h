@@ -25,7 +25,8 @@ extern Node* MultiExecHash(HashState* node);
 extern void ExecEndHash(HashState* node);
 extern void ExecReScanHash(HashState* node);
 
-extern HashJoinTable ExecHashTableCreate(Hash* node, List* hashOperators, bool keepNulls, List *hash_collations);
+extern HashJoinTable ExecHashTableCreate(Hash *node, List *hashOperators, bool keepNulls, List *hash_collations,
+                                         uint64 queryId, instr_time query_start_time);
 extern void ExecHashTableDestroy(HashJoinTable hashtable);
 extern void ExecHashTableInsert(HashJoinTable hashtable, TupleTableSlot* slot, uint32 hashvalue, int planid, int dop,
     Instrumentation* instrument = NULL);
@@ -37,7 +38,7 @@ extern void ExecPrepHashTableForUnmatched(HashJoinState* hjstate);
 extern bool ExecScanHashTableForUnmatched(HashJoinState* hjstate, ExprContext* econtext);
 extern void ExecHashTableReset(HashJoinTable hashtable);
 extern void ExecHashTableResetMatchFlags(HashJoinTable hashtable);
-extern void ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew, int* numbuckets, int* numbatches,
+extern int64 ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew, int* numbuckets, int* numbatches,
     int* num_skew_mcvs, int4 localWorkMem, bool vectorized = false, OpMemInfo* memInfo = NULL);
 extern double ExecChooseHashTableMaxTuples(int tupwidth, bool useskew, bool vectorized, double hash_table_bytes);
 extern int ExecHashGetSkewBucket(HashJoinTable hashtable, uint32 hashvalue);

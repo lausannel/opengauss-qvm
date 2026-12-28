@@ -119,7 +119,7 @@ typedef struct {
 /*
  * prototypes for functions in dynahash.c
  */
-extern HTAB* hash_create(const char* tabname, long nelem, HASHCTL* info, int flags);
+extern HTAB* hash_create(const char* tabname, long nelem, HASHCTL* info, int flags, bool use_heterogeneous_mem = false);
 extern void hash_destroy(HTAB* hashp);
 extern void hash_remove(HTAB* hashp);
 extern void hash_stats(const char* where, HTAB* hashp);

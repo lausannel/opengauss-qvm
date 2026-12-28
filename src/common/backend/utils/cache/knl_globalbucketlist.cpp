@@ -13,6 +13,7 @@
  * See the Mulan PSL v2 for more details.
  * ---------------------------------------------------------------------------------------
  */
+#include "knl/knl_thread.h"
 #include "postgres.h"
 #include "utils/atomic.h"
 #include "utils/knl_globalbucketlist.h"

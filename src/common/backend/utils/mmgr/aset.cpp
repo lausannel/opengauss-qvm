@@ -368,7 +368,8 @@ void MemoryContextControlSet(AllocSet context, const char* name)
 //
 MemoryContext AllocSetContextCreate(_in_ MemoryContext parent, _in_ const char* name, _in_ Size minContextSize,
     _in_ Size initBlockSize, _in_ Size maxBlockSize, _in_ MemoryContextType contextType, _in_ Size maxSize,
-    _in_ bool isSession)
+    _in_ bool isSession, _in_ uint64 queryId, _in_ uint32 userPriority, _in_ Size est_in_mem_bytes,
+    _in_ instr_time query_start_time)
 {
     /* The following situation is forbidden, parent context is not shared, while current context is shared. */
     if (parent != NULL && !parent->is_shared && contextType == SHARED_CONTEXT) {
@@ -401,8 +402,12 @@ MemoryContext AllocSetContextCreate(_in_ MemoryContext parent, _in_ const char* 
             return AlignMemoryAllocator::AllocSetContextCreate(
                 parent, name, minContextSize, initBlockSize, maxBlockSize, maxSize, false, isSession);
         case MEMALIGN_SHRCTX:
-            return AlignMemoryAllocator::AllocSetContextCreate(
-                parent, name, minContextSize, initBlockSize, maxBlockSize, maxSize, true, false);
+            return AlignMemoryAllocator::AllocSetContextCreate(parent, name, minContextSize, initBlockSize,
+                                                               maxBlockSize, maxSize, true, false);
+        case HETEROGENOUS_CONTEXT:
+            return HeteroMemoryAllocator::AllocSetContextCreate(parent, name, minContextSize, initBlockSize,
+                                                                maxBlockSize, maxSize, false, isSession, queryId,
+                                                                userPriority, est_in_mem_bytes, query_start_time);
         default:
             ereport(ERROR, (errcode(ERRCODE_UNRECOGNIZED_NODE_TYPE), errmsg("unrecognized context type")));
             break;

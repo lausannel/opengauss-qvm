@@ -121,6 +121,7 @@ Node* MultiExecHash(HashState* node)
     for (;;) {
         /* allow this loop to be cancellable */
         CHECK_FOR_INTERRUPTS();
+
         slot = ExecProcNode(outerNode);
         if (TupIsNull(slot))
             break;
@@ -165,7 +166,11 @@ Node* MultiExecHash(HashState* node)
         ExecHashTableStats(hashtable, node->ps.plan->plan_node_id);
 
     /* Account for the buckets in spaceUsed (reported in EXPLAIN ANALYZE) */
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+    hashtable->spaceUsed = ((AllocSetContext *)hashtable->batchCxt)->totalSpace;
+#else
     hashtable->spaceUsed += hashtable->nbuckets * sizeof(HashJoinTuple);
+#endif
     if (hashtable->spaceUsed > hashtable->spacePeak)
         hashtable->spacePeak = hashtable->spaceUsed;
 
@@ -286,7 +291,8 @@ void ExecEndHash(HashState* node)
  *		create an empty hashtable data structure for hashjoin.
  * ----------------------------------------------------------------
  */
-HashJoinTable ExecHashTableCreate(Hash* node, List* hashOperators, bool keepNulls, List *hash_collations)
+HashJoinTable ExecHashTableCreate(Hash *node, List *hashOperators, bool keepNulls, List *hash_collations,
+                                  uint64 queryId, instr_time query_start_time)
 {
     HashJoinTable hashtable;
     Plan* outerNode = NULL;
@@ -309,13 +315,13 @@ HashJoinTable ExecHashTableCreate(Hash* node, List* hashOperators, bool keepNull
      */
     outerNode = outerPlan(node);
 
-    ExecChooseHashTableSize(PLAN_LOCAL_ROWS(outerNode) / SET_DOP(node->plan.dop),
-        outerNode->plan_width,
-        OidIsValid(node->skewTable),
-        &nbuckets,
-        &nbatch,
-        &num_skew_mcvs,
-        local_work_mem);
+    int64 est_hash_table_bytes = ExecChooseHashTableSize(PLAN_LOCAL_ROWS(outerNode) / SET_DOP(node->plan.dop),
+                                    outerNode->plan_width,
+                                    OidIsValid(node->skewTable),
+                                    &nbuckets,
+                                    &nbatch,
+                                    &num_skew_mcvs,
+                                    local_work_mem);
 
     /*
      * If we allows mem auto spread, we should set nbatch to 1 to avoid disk
@@ -426,13 +432,29 @@ HashJoinTable ExecHashTableCreate(Hash* node, List* hashOperators, bool keepNull
         STANDARD_CONTEXT,
         local_work_mem * 1024L);
 
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+    int userPriority = u_sess->attr.attr_sql.autoswap_query_priority;
     hashtable->batchCxt = AllocSetContextCreate(hashtable->hashCxt,
+        "HashBatchContext",
+        ALLOCSET_DEFAULT_MINSIZE,
+        ALLOCSET_DEFAULT_INITSIZE,
+        ALLOCSET_DEFAULT_MAXSIZE,
+        HETEROGENOUS_CONTEXT,
+        local_work_mem * 1024L,
+        false,
+        queryId, 
+        userPriority, 
+        est_hash_table_bytes,
+        query_start_time);
+#else
+        hashtable->batchCxt = AllocSetContextCreate(hashtable->hashCxt,
         "HashBatchContext",
         ALLOCSET_DEFAULT_MINSIZE,
         ALLOCSET_DEFAULT_INITSIZE,
         ALLOCSET_DEFAULT_MAXSIZE,
         STANDARD_CONTEXT,
         local_work_mem * 1024L);
+#endif
 
     /* Allocate data that will live for the life of the hashjoin */
     oldcxt = MemoryContextSwitchTo(hashtable->hashCxt);
@@ -545,7 +567,7 @@ double ExecChooseHashTableMaxTuples(int tupwidth, bool useskew, bool vectorized,
  *
  * This is exported so that the planner's costsize.c can use it.
  */
-void ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew, int* numbuckets, int* numbatches,
+int64 ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew, int* numbuckets, int* numbatches,
     int* num_skew_mcvs, int4 localWorkMem, bool vectorized, OpMemInfo* memInfo)
 {
     int tupsize;
@@ -717,6 +739,12 @@ void ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew, int* nu
     *numbuckets = nbuckets;
     *numbatches = nbatch;
     MEMCTL_LOG(DEBUG2, "[ExecChooseHashTableSize] nbuckets: %d, nbatch: %d", nbuckets, nbatch);
+
+    // To estimate in-memory hashtable size, if nbatch > 1, use work_mem, else calculate based on (ntuples, tupwidth)
+    if (nbatch > 1)
+        return hash_table_bytes;
+    else
+        return (inner_rel_bytes + bucket_bytes);
 }
 
 /*
@@ -1094,7 +1122,11 @@ static void ExecHashIncreaseNumBatches(HashJoinTable hashtable)
                 ExecHashJoinSaveTuple(
                     HJTUPLE_MINTUPLE(hashTuple), hashTuple->hashvalue, &hashtable->innerBatchFile[batchno]);
 
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+                hashtable->spaceUsed = ((AllocSetContext *)hashtable->batchCxt)->totalSpace;
+#else
                 hashtable->spaceUsed -= hashTupleSize;
+#endif
                 nfreed++;
             }
 
@@ -1259,16 +1291,23 @@ void ExecHashTableInsert(HashJoinTable hashtable, TupleTableSlot *slot, uint32 h
          * NTUP_PER_BUCKET threshold, but only when there's still a single batch.
          */
         if ((hashtable->nbatch == 1) && (hashtable->nbuckets_optimal <= INT_MAX / 2) && /* overflow protection */
-            (ntuples >= (hashtable->nbuckets_optimal * NTUP_PER_BUCKET))) {
+            (ntuples >= (hashtable->nbuckets_optimal * NTUP_PER_BUCKET)) &&
+            (hashtable->nbuckets_optimal * sizeof(HashJoinTuple) < (MaxAllocSize / 2))
+        ) {
             hashtable->nbuckets_optimal *= 2;
             hashtable->log2_nbuckets_optimal += 1;
         }
 
         /* Account for space used, and back off if we've used too much */
+#ifdef ENABLE_MEMORY_CONTEXT_SWAP
+        hashtable->spaceUsed = ((AllocSetContext *)hashtable->batchCxt)->totalSpace;
+#else
         hashtable->spaceUsed += hashTupleSize;
+#endif
         if (hashtable->spaceUsed > hashtable->spacePeak) {
             hashtable->spacePeak = hashtable->spaceUsed;
         }
+#ifndef ENABLE_MEMORY_CONTEXT_SWAP
         bool sysBusy = gs_sysmemory_busy(hashtable->spaceUsed * dop, false);
         if (hashtable->spaceUsed + int64(hashtable->nbuckets_optimal * sizeof(HashJoinTuple)) >
                 hashtable->spaceAllowed ||
@@ -1318,6 +1357,7 @@ void ExecHashTableInsert(HashJoinTable hashtable, TupleTableSlot *slot, uint32 h
             hashtable->width[0] = -1;
             ExecHashIncreaseNumBatches(hashtable);
         }
+#endif
     } else {
         /*
          * put the tuple into a temp file for later batches

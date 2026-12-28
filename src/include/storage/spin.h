@@ -60,9 +60,36 @@
 
 #define SpinLockInit(lock) S_INIT_LOCK(lock)
 
-#define SpinLockAcquire(lock) S_LOCK(lock)
+#ifdef FRONTEND // tool 
 
-#define SpinLockRelease(lock) S_UNLOCK(lock)
+#define SpinLockAcquire(lock) \
+    do {                      \
+        S_LOCK(lock);         \
+    } while (0)
+
+#define SpinLockRelease(lock) \
+    do {                      \
+        S_UNLOCK(lock);       \
+    } while (0)
+
+#else // server
+
+#define SpinLockAcquire(lock)                        \
+    do {                                             \
+        t_thrd.storage_cxt.critical_section_depth++; \
+        __asm__ __volatile__("" ::: "memory");       \
+        S_LOCK(lock);                                \
+    } while (0)
+
+#define SpinLockRelease(lock)                        \
+    do {                                             \
+        S_UNLOCK(lock);                              \
+        __asm__ __volatile__("" ::: "memory");       \
+        t_thrd.storage_cxt.critical_section_depth--; \
+        Assert(t_thrd.storage_cxt.critical_section_depth >= 0); \
+    } while (0)
+
+#endif
 
 #define SpinLockFree(lock) S_LOCK_FREE(lock)
 

@@ -288,8 +288,11 @@ extern "C" {
         TsAnnotateHappensBefore(&desc->state);                   \
         pg_write_barrier();                                      \
         pg_atomic_write_u32((((volatile uint32 *)&(desc)->state) + 1), ( ( (s) & (~BM_LOCKED) ) >> 32) ); \
+        __asm__ __volatile__("" ::: "memory");                  \
+        t_thrd.storage_cxt.critical_section_depth--;            \
+        Assert(t_thrd.storage_cxt.critical_section_depth >= 0); \
     } while (0)
-
+        
 extern bool retryLockBufHdr(BufferDesc* desc, uint64* buf_state);
 /*
  * The PendingWriteback & WritebackContext structure are used to keep

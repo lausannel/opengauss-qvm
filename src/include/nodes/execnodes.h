@@ -662,6 +662,7 @@ typedef struct EState {
 	int result_rel_index;    /* which result_rel_info to be excuted when multiple-relation modified. */
     int128 cur_insert_autoinc;
     int128 next_autoinc;
+    instr_time start_time; /* start time for memory coordinator */
 } EState;
 
 /*

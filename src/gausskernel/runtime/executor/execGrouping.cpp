@@ -302,7 +302,7 @@ TupleHashTable BuildTupleHashTable(int numCols, AttrNumber* keyColIdx, FmgrInfo*
     hash_ctl.match = TupleHashTableMatch;
     hash_ctl.hcxt = tablecxt;
     hashtable->hashtab =
-        hash_create("TupleHashTable", nbuckets, &hash_ctl, HASH_ELEM | HASH_FUNCTION | HASH_COMPARE | HASH_CONTEXT);
+        hash_create("TupleHashTable", nbuckets, &hash_ctl, HASH_ELEM | HASH_FUNCTION | HASH_COMPARE | HASH_CONTEXT, true);
     hashtable->tab_collations = collations;
 
     return hashtable;
