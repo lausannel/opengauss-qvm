@@ -47,3 +47,8 @@ src/lib/page_compression/pg_lzcompress.h
 src/lib/page_compression/pgsleep.cpp
 src/lib/page_compression/storage/lwlocknames.h
 src/lib/page_compression/utils/errcodes.h
+
+# Artifact evaluation transient outputs
+artifact/results/
+__pycache__/
+*.pyc

@@ -1,0 +1,15 @@
+.git
+.gitignore
+output/
+mppdb_temp_install/
+tmp_build/
+dest/
+.cache/
+artifact/results/
+*.log
+*.o
+*.a
+*.so
+*.tar.gz
+*.tar.bz2
+*.tbl
